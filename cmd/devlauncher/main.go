@@ -8,13 +8,16 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/vegacla/dev-launcher-tui/internal/config"
+	"github.com/vegacla/dev-launcher-tui/internal/journal"
 	"github.com/vegacla/dev-launcher-tui/internal/logs"
+	"github.com/vegacla/dev-launcher-tui/internal/session"
 	"github.com/vegacla/dev-launcher-tui/internal/supervisor"
 	"github.com/vegacla/dev-launcher-tui/internal/tui"
 )
@@ -27,6 +30,8 @@ Usage:
   devlauncher [--config PATH] validate
   devlauncher [--config PATH] list [--json]
   devlauncher [--config PATH] run [PROJECT | PROJECT/SERVICE] [--json]
+  devlauncher [--config PATH] shutdown
+  devlauncher [--config PATH] log-dir
 
 Default configuration: projects.yaml
 `
@@ -68,7 +73,7 @@ func dispatch(ctx context.Context, args []string) (err error) {
 	case "version", "--version":
 		fmt.Println("0.1.0")
 		return nil
-	case "tui", "init", "validate", "list", "run":
+	case "tui", "init", "validate", "list", "run", "internal-host", "internal-ui", "shutdown", "log-dir":
 	default:
 		return fmt.Errorf("unknown command %q (see devlauncher --help)", command)
 	}
@@ -85,6 +90,60 @@ func dispatch(ctx context.Context, args []string) (err error) {
 	if command == "init" {
 		return initConfig(*path)
 	}
+	paths, err := session.Locate(*path)
+	if err != nil {
+		return err
+	}
+	if command == "log-dir" {
+		fmt.Println(paths.Dir)
+		return nil
+	}
+	if command == "shutdown" {
+		client, err := paths.Connect(ctx)
+		if err != nil {
+			return err
+		}
+		return client.Close()
+	}
+	role := "launcher"
+	switch command {
+	case "internal-host":
+		role = "host"
+	case "internal-ui":
+		role = "interface"
+	case "run":
+		role = "foreground"
+	}
+	if command == "tui" || command == "internal-host" || command == "internal-ui" || command == "run" {
+		var cleanup func()
+		cleanup, err = session.CaptureCrashes(paths, role)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		defer func() {
+			if err != nil {
+				if report, openErr := journal.Open(filepath.Join(paths.Dir, role+"-errors.jsonl")); openErr == nil {
+					report.WriteEvent("error", err.Error())
+					report.Close()
+				}
+			}
+		}()
+	}
+	if command == "internal-host" {
+		return session.Serve(ctx, paths)
+	}
+	if command == "internal-ui" {
+		client, err := paths.Connect(ctx)
+		if err != nil {
+			return err
+		}
+		err = tui.Run(ctx, client.Proxy(), paths.Config)
+		if err == nil || ctx.Err() != nil {
+			return client.Close()
+		}
+		return err
+	}
 	c, err := config.Load(*path)
 	if err != nil {
 		return err
@@ -96,17 +155,19 @@ func dispatch(ctx context.Context, args []string) (err error) {
 	if command == "list" {
 		return listServices(c, asJSON)
 	}
+	if command == "tui" {
+		return session.Launch(ctx, paths)
+	}
 
 	s := supervisor.New(c)
-	defer func() { err = errors.Join(err, s.Close()) }()
-	if command == "run" {
-		return runForeground(ctx, s, target, asJSON)
+	report, openErr := journal.Open(filepath.Join(paths.Dir, "foreground-services.jsonl"))
+	if openErr != nil {
+		_ = s.Close()
+		return openErr
 	}
-	err = tui.Run(ctx, s, *path)
-	if ctx.Err() != nil {
-		return nil
-	}
-	return err
+	s.Logs.OnEntry = func(event logs.Event) { report.WriteEvent("service", event) }
+	defer func() { err = errors.Join(err, s.Close()); report.Close() }()
+	return runForeground(ctx, s, target, asJSON)
 }
 
 func initConfig(path string) error {

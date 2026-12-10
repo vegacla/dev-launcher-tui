@@ -56,17 +56,20 @@ type buffer struct {
 }
 
 type Store struct {
-	mu       sync.Mutex
-	buffers  map[string]*buffer
-	all      list.List
-	cost     int
-	limits   config.LogLimits
-	budget   int
-	sequence uint64
+	OnEntry       func(Event)
+	RemoteEntries func(string, uint64, int) []Entry
+	RemoteClear   func(string)
+	mu            sync.Mutex
+	buffers       map[string]*buffer
+	all           list.List
+	cost          int
+	limits        config.LogLimits
+	budget        int
+	sequence      uint64
 }
 
 func New(d config.Defaults) *Store {
-	return &Store{buffers: make(map[string]*buffer), limits: d.Logs, budget: d.GlobalLogBytes}
+	return &Store{buffers: make(map[string]*buffer), limits: d.Logs, budget: d.GlobalLogBytes, sequence: uint64(time.Now().UnixNano())}
 }
 
 func (s *Store) Add(key, stream, message string) {
@@ -83,6 +86,9 @@ func (s *Store) Add(key, stream, message string) {
 	r := &record{key: key, entry: Entry{s.sequence, time.Now(), stream, message}, size: len(message)}
 	r.local = b.lines.PushBack(r)
 	r.global = s.all.PushBack(r)
+	if s.OnEntry != nil {
+		s.OnEntry(Event{key, r.entry})
+	}
 	b.bytes += r.size
 	s.cost += r.size + 192
 	s.trim(b)
@@ -110,6 +116,9 @@ func (s *Store) remove(r *record) {
 }
 
 func (s *Store) Entries(key string, after uint64, tail int) []Entry {
+	if s.RemoteEntries != nil {
+		return s.RemoteEntries(key, after, tail)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.buffers[key]
@@ -134,6 +143,10 @@ func (s *Store) Entries(key string, after uint64, tail int) []Entry {
 }
 
 func (s *Store) Clear(key string) {
+	if s.RemoteClear != nil {
+		s.RemoteClear(key)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clear(key)

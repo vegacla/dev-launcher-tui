@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"syscall"
 
 	"github.com/vegacla/dev-launcher-tui/internal/config"
+	"github.com/vegacla/dev-launcher-tui/internal/process"
 )
 
 var client = &http.Client{
@@ -46,8 +48,24 @@ func Check(ctx context.Context, h config.Health) error {
 	return nil
 }
 
+type PortError struct {
+	Port    int
+	Network string
+	Err     error
+}
+
+func (e *PortError) Error() string {
+	return fmt.Sprintf("TCP port %d unavailable (%s): %v", e.Port, e.Network, e.Err)
+}
+
+func (e *PortError) Unwrap() error { return e.Err }
+
 func CheckPorts(ports []int) error {
 	for _, port := range ports {
+		// Windows can allow a wildcard bind alongside an existing interface-specific listener.
+		if runtime.GOOS == "windows" && process.TCPPortListening(port) {
+			return &PortError{Port: port, Network: "tcp", Err: syscall.EADDRINUSE}
+		}
 		for _, network := range []string{"tcp4", "tcp6"} {
 			host := "0.0.0.0"
 			if network == "tcp6" {
@@ -58,7 +76,7 @@ func CheckPorts(ports []int) error {
 				if network == "tcp6" && (errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL)) {
 					continue
 				}
-				return fmt.Errorf("TCP port %d unavailable (%s): %w", port, network, err)
+				return &PortError{Port: port, Network: network, Err: err}
 			}
 			_ = listener.Close()
 		}

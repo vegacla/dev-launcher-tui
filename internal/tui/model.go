@@ -4,11 +4,14 @@ import (
 	"context"
 	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/vegacla/dev-launcher-tui/internal/config"
+	"github.com/vegacla/dev-launcher-tui/internal/diagnostics"
+	"github.com/vegacla/dev-launcher-tui/internal/logs"
 	"github.com/vegacla/dev-launcher-tui/internal/supervisor"
 )
 
@@ -21,6 +24,33 @@ type row struct {
 }
 
 type model struct {
+	theme                                     Theme
+	themeReady, lightBackground               bool
+	spinner                                   spinner.Model
+	spinnerActive                             bool
+	usage                                     map[string]usageHistory
+	noticeKind                                noticeKind
+	noticeUntil                               time.Time
+	mouse                                     bool
+	lastClick                                 clickHistory
+	refreshTitle                              func()
+	ctx                                       context.Context
+	workspaceIO                               chan struct{}
+	settings                                  config.Workspace
+	mode                                      workMode
+	returnMode                                *workMode
+	code                                      codeState
+	codeLogs                                  codeLogState
+	promptKind                                string
+	logEntries                                []logs.Entry
+	logCursor                                 int
+	detector                                  diagnostics.Detector
+	issueSignature                            string
+	issues                                    []issue
+	issueCursor                               int
+	referenceID                               uint64
+	cancelReference                           context.CancelFunc
+	choices                                   *sourceChoices
 	s                                         *supervisor.Supervisor
 	path                                      string
 	snapshot                                  supervisor.Snapshot
@@ -35,20 +65,21 @@ type model struct {
 	logKey                                    string
 	logContentCache                           string
 	confirmation                              string
+	portRecovery                              *portOccupiedMsg
 	confirmed                                 tea.Cmd
 	input                                     textinput.Model
 	panel                                     viewport.Model
 }
 
+const applicationTitle = "DevLauncher"
+
 func Run(ctx context.Context, s *supervisor.Supervisor, path string) error {
-	m := &model{
-		s: s, path: path, closed: make(map[string]bool), follow: true,
-		input: textinput.New(), panel: viewport.New(), width: 80, height: 24,
-	}
-	m.input.Prompt = "/ "
-	m.input.Placeholder = "Filter logs"
-	m.input.CharLimit = 160
-	m.refresh()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	refreshTitle, restoreTitle := holdNativeTitle(applicationTitle)
+	defer restoreTitle()
+	m := newModel(ctx, s, path)
+	m.refreshTitle = refreshTitle
 	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
 	return err
 }
@@ -62,7 +93,13 @@ type resultMsg struct {
 func tick() tea.Cmd {
 	return tea.Tick(200*time.Millisecond, func(time.Time) tea.Msg { return refreshMsg{} })
 }
-func (m *model) Init() tea.Cmd { return tick() }
+func (m *model) Init() tea.Cmd {
+	var background tea.Cmd
+	if m.settings.UI.Theme == "auto" {
+		background = tea.RequestBackgroundColor
+	}
+	return tea.Batch(tick(), m.switchMode(m.mode), background)
+}
 
 func (m *model) selectedRow() row {
 	if len(m.rows) == 0 {
@@ -72,6 +109,9 @@ func (m *model) selectedRow() row {
 }
 
 func (m *model) refresh() {
+	if m.refreshTitle != nil {
+		m.refreshTitle()
+	}
 	previous := m.selectedRow()
 	m.snapshot = m.s.Snapshot()
 	m.rows = nil
@@ -97,5 +137,7 @@ func (m *model) refresh() {
 			break
 		}
 	}
-	m.refreshPanel()
+	if m.mode == servicesMode {
+		m.refreshPanel()
+	}
 }

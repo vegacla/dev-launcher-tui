@@ -1,4 +1,29 @@
 version: 1
+explorer:
+  show_hidden: false
+  follow_symlinks: false
+  search:
+    max_results: 200
+viewer:
+  theme: devlauncher-dark
+  max_file_bytes: 262144
+  cache:
+    max_files: 3
+    max_bytes: 2097152
+  editor:
+    cmd: code
+    args: ["--goto", "{file}:{line}:{column}"]
+diagnostics:
+  source_references:
+    enabled: true
+ui:
+  initial_mode: services
+  theme: auto
+  explorer:
+    width_percent: 30
+  logs:
+    visible_in_code_mode: false
+    height_percent: 25
 defaults:
   stop_timeout: 5s
   startup_timeout: 30s
@@ -13,33 +38,140 @@ defaults:
 projects:
   - id: natural-commerce
     name: Natural Commerce
-    dir: ./natural-commerce
+    dir: ../../../Clojure/natural-commerce
     services:
-      - id: backend
-        name: MARCO
-        dir: ./backend
-        cmd: bun
+      - id: sara
+        name: SARA / MARCO
+        cmd: deps
+        args: ["-M:xtdb:sara", "8002"]
+        os:
+          windows:
+            cmd: powershell.exe
+            args: [-NoProfile, -File, ./sara.ps1, "8002"]
+        restart: always
+        health:
+          type: tcp
+          port: 8002
+        open_url: http://localhost:8002
+  - id: caleuche
+    name: Caleuche
+    dir: ../../../Node/caleuche
+    services:
+      - id: api
+        name: API Fastify
+        dir: apps/api
+        cmd: pnpm
         args: [run, dev]
         env:
-          PORT: "8000"
+          PORT: "3000"
+        restart: always
         health:
           type: http
-          url: http://127.0.0.1:8000/health
+          url: http://127.0.0.1:3000/health
+      - id: web
+        name: Web Vue
+        dir: apps/web
+        cmd: pnpm
+        args: [run, dev, --strictPort]
+        depends_on: [api]
+        restart: always
+        health:
+          type: tcp
+          host: localhost
+          port: 5175
+        open_url: http://localhost:5175
+  - id: lista
+    name: Lista
+    dir: ../../../PHP/lista
+    services:
+      - id: backend
+        name: Servidor PHP
+        cmd: php
+        args: [-S, "localhost:8001", -t, public_html]
+        restart: always
+        health:
+          type: tcp
+          host: localhost
+          port: 8001
       - id: frontend
-        name: SARA
-        dir: ./frontend
-        cmd: npm
-        args: [run, dev, "--", "--port", "5173"]
+        name: Web Vue
+        dir: frontend
+        cmd: npx
+        args: [pnpm@9.3.0, run, dev, --host, localhost, --strictPort]
         depends_on: [backend]
+        restart: always
+        health:
+          type: tcp
+          host: localhost
+          port: 5176
+        open_url: http://localhost:5176
+  - id: gestion-mantenimiento
+    name: Gestión de Mantenimiento
+    dir: ../../../Python/gestion-mantenimiento
+    services:
+      - id: backend
+        name: Django
+        cmd: uv
+        args: [run, --env-file, .env, python, backend/manage.py, runserver, "127.0.0.1:8000"]
+        restart: always
+        health:
+          type: tcp
+          port: 8000
+      - id: frontend
+        name: Web Vue
+        dir: frontend
+        cmd: pnpm
+        args: [run, dev]
+        depends_on: [backend]
+        restart: always
+        health:
+          type: tcp
+          port: 5174
+        open_url: http://127.0.0.1:5174
+  - id: itg-erp
+    name: ERP ITG
+    dir: ../../../ITG/python/itg_erp/ERP-ITGCHILE
+    services:
+      - id: laudus-mock
+        name: Mock de Laudus
+        dir: BACKEND
+        cmd: python
+        args: [-m, uvicorn, "tools.laudus_mock.app:app", --host, 127.0.0.1, --port, "8010", --reload, --reload-dir, tools/laudus_mock]
+        os:
+          windows:
+            dir: .
+            cmd: powershell.exe
+            args: [-NoProfile, -File, ./start-dev.ps1, -Task, Mock]
+        restart: always
+        health:
+          type: tcp
+          port: 8010
+      - id: backend
+        name: API FastAPI
+        dir: BACKEND
+        cmd: python
+        args: [-m, uvicorn, "app.main:app", --host, 0.0.0.0, --port, "8008", --reload, --reload-dir, app, --timeout-graceful-shutdown, "2"]
+        env:
+          LAUDUS_BASE_URL: http://127.0.0.1:8010
+        os:
+          windows:
+            dir: .
+            cmd: powershell.exe
+            args: [-NoProfile, -File, ./start-dev.ps1, -Task, Backend]
+        depends_on: [laudus-mock]
+        restart: always
+        health:
+          type: tcp
+          port: 8008
+        open_url: http://localhost:8008/docs
+      - id: frontend
+        name: Web React
+        dir: FRONTEND
+        cmd: npm
+        args: [run, dev, "--", --host, 0.0.0.0, --port, "5173", --strictPort]
+        depends_on: [backend]
+        restart: always
         health:
           type: tcp
           port: 5173
         open_url: http://localhost:5173
-      - id: worker
-        name: Background Worker
-        dir: ./backend
-        cmd: bun
-        args: [run, worker]
-        health:
-          type: process
-        restart: on-failure

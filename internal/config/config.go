@@ -75,11 +75,12 @@ type Project struct {
 }
 
 type Config struct {
-	Version  int                `yaml:"version"`
-	Defaults Defaults           `yaml:"defaults"`
-	Projects []Project          `yaml:"projects"`
-	Services map[string]Service `yaml:"-"`
-	Order    []string           `yaml:"-"`
+	Workspace `yaml:",inline"`
+	Version   int                `yaml:"version"`
+	Defaults  Defaults           `yaml:"defaults"`
+	Projects  []Project          `yaml:"projects"`
+	Services  map[string]Service `yaml:"-"`
+	Order     []string           `yaml:"-"`
 }
 
 func Load(path string) (*Config, error) {
@@ -93,7 +94,7 @@ func Load(path string) (*Config, error) {
 	}
 	defer file.Close()
 
-	c := Config{Defaults: Defaults{
+	c := Config{Workspace: defaultWorkspace(), Defaults: Defaults{
 		StopTimeout: 5 * time.Second, StartupTimeout: 30 * time.Second,
 		Logs:           LogLimits{MaxLines: 500, MaxBytes: 65536, MaxLineBytes: 8192},
 		GlobalLogBytes: 4 << 20, Health: Timing{Interval: 2 * time.Second, Timeout: 200 * time.Millisecond},

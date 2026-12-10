@@ -32,6 +32,12 @@ func (c *Config) prepare(base string) error {
 	if c.Version != 1 {
 		return fmt.Errorf("unsupported config version %d (expected 1)", c.Version)
 	}
+	if err := c.Workspace.validate(); err != nil {
+		return err
+	}
+	if cmd := c.Viewer.Editor.Cmd; strings.ContainsAny(cmd, "/\\") && !filepath.IsAbs(cmd) {
+		c.Viewer.Editor.Cmd = resolve(base, cmd)
+	}
 	if d.StopTimeout <= 0 || d.StartupTimeout <= 0 || d.Health.Interval <= 0 || d.Health.Timeout <= 0 {
 		return fmt.Errorf("default timeouts and intervals must be positive")
 	}
@@ -143,7 +149,7 @@ func (s *Service) prepare(p Project, d Defaults) error {
 		s.Restart = "never"
 	}
 	switch s.Restart {
-	case "never", "on-failure":
+	case "never", "on-failure", "always":
 	default:
 		return fmt.Errorf("invalid restart policy %q", s.Restart)
 	}

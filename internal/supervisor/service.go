@@ -36,6 +36,12 @@ type exit struct {
 	err  error
 }
 
+// PortConflict identifies a failed start whose preflight could not bind its port.
+type PortConflict struct {
+	Service string
+	*health.PortError
+}
+
 func newService(spec config.Service) *service {
 	return &service{spec: spec, status: Status{Key: spec.Key, Name: spec.Name, State: Stopped, Health: None}}
 }
@@ -102,6 +108,10 @@ func (s *Supervisor) start(svc *service) error {
 	s.mu.Unlock()
 
 	if err := health.CheckPorts(svc.spec.Ports); err != nil {
+		var occupied *health.PortError
+		if errors.As(err, &occupied) {
+			err = &PortConflict{Service: svc.spec.Key, PortError: occupied}
+		}
 		return s.startError(svc, Blocked, err)
 	}
 	p, err := process.Start(svc.spec)
@@ -261,7 +271,8 @@ func (s *Supervisor) monitor(svc *service, run *execution, d config.Defaults) {
 	}
 	s.Logs.Add(svc.spec.Key, "supervisor", fmt.Sprintf("Run %d finished with code %d", run.id, result.code))
 	s.diagnostic(svc, failure)
-	if !requested && naturalFailure && failure != nil && run.cleanupErr == nil && svc.spec.Restart == "on-failure" && s.ctx.Err() == nil {
+	retry := svc.spec.Restart == "always" || (svc.spec.Restart == "on-failure" && naturalFailure)
+	if !requested && retry && run.cleanupErr == nil && s.ctx.Err() == nil {
 		s.scheduleRetry(svc, run)
 	}
 }
@@ -316,7 +327,14 @@ func (s *Supervisor) scheduleRetry(svc *service, run *execution) {
 		}
 		s.mu.Unlock()
 		if valid {
-			_ = s.startSet(map[string]bool{svc.spec.Key: true})
+			err := s.startSet(map[string]bool{svc.spec.Key: true})
+			if err != nil {
+				s.mu.Lock()
+				if s.ctx.Err() == nil && s.services[svc.spec.Key] == svc && svc.current == nil && svc.retry == nil && !svc.unsafe {
+					s.scheduleRetry(svc, &execution{id: svc.status.RunID, started: time.Now()})
+				}
+				s.mu.Unlock()
+			}
 		}
 	})
 	svc.retry = timer

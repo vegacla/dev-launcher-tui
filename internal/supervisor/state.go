@@ -50,4 +50,5 @@ type Snapshot struct {
 	Statuses    map[string]Status `json:"services"`
 	ConfigError string            `json:"config_error,omitempty"`
 	LogLimits   config.LogLimits  `json:"-"`
+	Workspace   config.Workspace  `json:"-"`
 }

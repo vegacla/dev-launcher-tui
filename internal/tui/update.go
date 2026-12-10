@@ -9,30 +9,121 @@ import (
 	"runtime"
 	"strings"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/vegacla/dev-launcher-tui/internal/supervisor"
 )
 
-func (m *model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) Update(message tea.Msg) (next tea.Model, cmd tea.Cmd) {
+	defer func() {
+		if layout := m.code.layoutCmd; layout != nil {
+			m.code.layoutCmd = nil
+			cmd = tea.Batch(cmd, layout)
+		}
+		if !m.spinnerActive && m.hasVisibleStartup() {
+			m.spinnerActive = true
+			cmd = tea.Batch(cmd, m.spinner.Tick)
+		}
+	}()
 	switch msg := message.(type) {
+	case tea.BackgroundColorMsg:
+		m.lightBackground = !msg.IsDark()
+		m.applyTheme(m.settings.UI.Theme)
+		if m.mode == servicesMode {
+			m.refreshPanel()
+		}
+		if m.mode == codeMode {
+			m.refreshCodeLogs()
+			return m, m.recolorCode()
+		}
+	case spinner.TickMsg:
+		if !m.hasVisibleStartup() {
+			m.spinnerActive = false
+			return m, nil
+		}
+		m.spinner, cmd = m.spinner.Update(msg)
+		if m.tab == 1 {
+			m.refreshPanel()
+		}
+		return m, cmd
+	case usageMsg:
+		m.receiveUsage(msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.refreshPanel()
+		m.resizeCode()
+		m.refreshCodeLogs()
 	case refreshMsg:
 		m.refresh()
+		if m.mode == codeMode {
+			m.refreshCodeLogs()
+		}
+		if m.mode == diagnosticsMode {
+			m.refreshDiagnostics()
+		}
 		return m, tick()
+	case portOccupiedMsg:
+		m.portRecovery = &msg
+		m.setNotice(noticeError, msg.conflict.Error())
+		m.refresh()
 	case resultMsg:
 		m.busy = false
-		m.notice = msg.text
+		m.setNotice(noticeSuccess, msg.text)
 		if msg.err != nil {
-			m.notice = msg.err.Error()
+			m.setNotice(noticeError, msg.err.Error())
 		}
 		m.refresh()
+		changed := m.configure(m.snapshot.Workspace)
+		if m.mode == codeMode {
+			if !m.settings.Explorer.Enabled && !m.settings.Viewer.Enabled {
+				return m, m.switchMode(servicesMode)
+			}
+			project, service := m.projectFor(m.code.logService)
+			active, _ := m.projectFor(m.selectedRow().key)
+			expected := project.Dir
+			if m.code.serviceRoot && service.Key != "" {
+				expected = service.Dir
+			}
+			if active.ID != project.ID || m.code.scope.Dir != expected {
+				m.cancelSourceResolution()
+				return m, m.ensureCodeRoot()
+			}
+			if changed {
+				m.cancelSourceResolution()
+				return m, m.setCodeRoot(m.code.scope.Dir, m.code.label, true)
+			}
+		}
+	case directoryMsg:
+		return m, m.receiveDirectory(msg)
+	case documentMsg:
+		return m, tea.Batch(m.receiveDocument(msg), m.recolorCode())
+	case searchBatch:
+		return m, m.receiveSearch(msg)
+	case textSearchMsg:
+		m.receiveTextSearch(msg)
+		return m, m.recolorCode()
+	case codeLayoutMsg:
+		m.receiveCodeLayout(msg)
+	case referenceMsg:
+		return m, m.receiveReference(msg)
+	case editorRequest:
+		return m, launchEditor(msg)
+	case editorResult:
+		if msg.err != nil {
+			m.setNotice(noticeError, msg.err.Error())
+		} else {
+			m.setNotice(noticeSuccess, "Editor opened")
+		}
 	case tea.KeyPressMsg:
+		m.lastClick = clickHistory{}
 		return m, m.key(msg)
+	case tea.MouseClickMsg:
+		return m, m.mouseClick(msg)
+	case tea.MouseWheelMsg:
+		m.mouseWheel(msg)
 	default:
-		if m.searching {
+		if m.searching || m.promptKind != "" {
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(message)
 			return m, cmd
@@ -45,6 +136,17 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	k := key.String()
 	if k == "ctrl+c" {
 		return tea.Quit
+	}
+	if m.portRecovery != nil {
+		return m.portRecoveryKey(k)
+	}
+	if k == "f2" {
+		m.mouse = !m.mouse
+		m.setNotice(noticeInfo, "Mouse disabled")
+		if m.mouse {
+			m.setNotice(noticeSuccess, "Mouse enabled")
+		}
+		return nil
 	}
 	if m.confirmation != "" {
 		confirmed := m.confirmed
@@ -74,16 +176,30 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if m.promptKind != "" {
+		switch k {
+		case "esc":
+			return m.finishPrompt(false)
+		case "enter":
+			return m.finishPrompt(true)
+		default:
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(key)
+			return cmd
+		}
+	}
 	if m.help {
 		if k == "?" || k == "esc" || k == "q" {
 			m.help = false
 		}
 		return nil
 	}
-	r := m.selectedRow()
+	if m.choices != nil && k != "q" && k != "?" {
+		return m.choiceKey(k)
+	}
 	switch k {
 	case "q":
-		for _, status := range m.snapshot.Statuses {
+		for _, status := range m.s.Snapshot().Statuses {
 			if status.Active() {
 				m.confirmation, m.confirmed = "Stop all services and quit?", tea.Quit
 				return nil
@@ -96,13 +212,27 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		return tea.Quit
 	case "?":
 		m.help = true
+		return nil
+	case "1", "2", "3":
+		m.returnMode = nil
+		return m.switchMode(workMode(k[0] - '1'))
+	}
+	switch m.mode {
+	case codeMode:
+		return m.codeKey(k, key)
+	case diagnosticsMode:
+		return m.diagnosticsKey(k)
+	}
+	r := m.selectedRow()
+	switch k {
 	case "tab", "shift+tab":
 		m.panelFocus = !m.panelFocus
-	case "1", "2", "3":
-		m.tab = int(k[0] - '1')
-		m.panelFocus = true
-		m.panel.GotoTop()
-		m.refreshPanel()
+	case "[", "]":
+		delta := 1
+		if k == "[" {
+			delta = 2
+		}
+		m.selectServiceTab((m.tab + delta) % len(serviceTabs))
 	case "up", "k", "down", "j", "pgup", "pgdown", "left", "right":
 		m.navigate(k, key)
 	case "space", " ":
@@ -114,6 +244,8 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		m.tab = 0
 		m.panelFocus = true
 		m.searching = true
+		m.input.Prompt = "/ "
+		m.input.Placeholder = "Filter logs"
 		m.input.SetValue(m.filter)
 		m.refreshPanel()
 		return m.input.Focus()
@@ -122,9 +254,11 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		m.refreshPanel()
 	case "g", "home":
 		m.follow = false
+		m.logCursor = 0
 		m.panel.GotoTop()
 	case "G", "end":
 		m.follow = m.tab == 0
+		m.logCursor = max(0, len(m.logEntries)-1)
 		m.panel.GotoBottom()
 	case "c":
 		if !r.group && r.key != "" {
@@ -139,16 +273,9 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 		if r.service.OpenURL != "" {
 			return m.operation("Opened URL", func() (string, error) { return "", openURL(r.service.OpenURL) })
 		}
-		m.notice = "No URL configured for this selection"
+		m.setNotice(noticeWarning, "No URL configured for this selection")
 	case "m":
-		if r.group || r.status.PID == 0 {
-			m.notice = "Select a running service to inspect its resource usage"
-			return nil
-		}
-		return m.operation("Usage", func() (string, error) {
-			sample, err := m.s.Usage(r.status)
-			return fmt.Sprintf("%s · CPU %.1f%% · RAM %.1f MiB (PID %d)", r.key, sample.CPUPercent, float64(sample.ResidentBytes)/(1<<20), r.status.PID), err
-		})
+		return m.sampleUsage(r.status)
 	case "f5":
 		return m.operation("Configuration reloaded", func() (string, error) { return "", m.s.Reload(m.path) })
 	case "a":
@@ -156,13 +283,16 @@ func (m *model) key(key tea.KeyPressMsg) tea.Cmd {
 	case "x":
 		return m.action(supervisor.Stop, "", "Stop all services?")
 	case "enter":
-		if r.key != "" {
-			confirm := ""
-			if r.group && r.active > 0 {
-				confirm = fmt.Sprintf("Stop %s and its dependents?", r.name)
+		if m.panelFocus && m.tab == 0 {
+			if m.logCursor < len(m.logEntries) {
+				return m.selectLogReference(r.key, m.logEntries[m.logCursor])
 			}
-			return m.action(supervisor.Toggle, r.key, confirm)
+			return nil
 		}
+		if m.panelFocus {
+			return nil
+		}
+		return m.toggleService(r)
 	case "r":
 		if r.key != "" {
 			confirm := ""
@@ -184,6 +314,12 @@ func (m *model) finishSearch() {
 func (m *model) navigate(k string, key tea.KeyPressMsg) {
 	if m.panelFocus {
 		m.follow = false
+		if m.tab == 0 {
+			if delta := movement(k, m.panel.Height()); delta != 0 {
+				selectLog(&m.panel, &m.logCursor, len(m.logEntries), delta)
+				return
+			}
+		}
 		switch k {
 		case "up", "k":
 			m.panel.ScrollUp(1)
@@ -204,13 +340,31 @@ func (m *model) navigate(k string, key tea.KeyPressMsg) {
 	if k == "left" || k == "right" {
 		return
 	}
-	m.selected = max(0, min(len(m.rows)-1, m.selected+step))
+	m.selectService(max(0, min(len(m.rows)-1, m.selected+step)))
+}
+
+func (m *model) selectService(index int) {
+	if index < 0 || index >= len(m.rows) || index == m.selected {
+		return
+	}
+	m.selected = index
+	m.logCursor = 0
+	m.panel.GotoTop()
+	m.refreshPanel()
+}
+
+func (m *model) selectServiceTab(index int) {
+	m.panelFocus = true
+	if index == m.tab {
+		return
+	}
+	m.tab = index
 	m.panel.GotoTop()
 	m.refreshPanel()
 }
 
 func (m *model) action(action supervisor.Action, key, confirm string) tea.Cmd {
-	cmd := m.operation("Operation complete", func() (string, error) { return "", m.s.Apply(action, key) })
+	cmd := m.runOperation(func() tea.Msg { return applyServiceAction(m.ctx, m.s, action, key) })
 	if cmd != nil && confirm != "" {
 		m.confirmation, m.confirmed = confirm, cmd
 		return nil
@@ -218,17 +372,37 @@ func (m *model) action(action supervisor.Action, key, confirm string) tea.Cmd {
 	return cmd
 }
 
+func (m *model) toggleService(r row) tea.Cmd {
+	if r.key == "" {
+		return nil
+	}
+	confirm := ""
+	if r.group {
+		for key, status := range m.s.Snapshot().Statuses {
+			if strings.HasPrefix(key, r.key+"/") && status.Active() {
+				confirm = fmt.Sprintf("Stop %s and its dependents?", r.name)
+				break
+			}
+		}
+	}
+	return m.action(supervisor.Toggle, r.key, confirm)
+}
+
 func (m *model) operation(success string, fn func() (string, error)) tea.Cmd {
+	return m.runOperation(func() tea.Msg {
+		detail, err := fn()
+		return resultMsg{strings.TrimSpace(success + " " + detail), err}
+	})
+}
+
+func (m *model) runOperation(cmd tea.Cmd) tea.Cmd {
 	if m.busy {
-		m.notice = "An operation is already in progress"
+		m.setNotice(noticeWarning, "An operation is already in progress")
 		return nil
 	}
 	m.busy = true
-	m.notice = "Working…"
-	return func() tea.Msg {
-		detail, err := fn()
-		return resultMsg{strings.TrimSpace(success + " " + detail), err}
-	}
+	m.setNotice(noticeWarning, "Working…")
+	return cmd
 }
 
 func (m *model) export(key string) (string, error) {

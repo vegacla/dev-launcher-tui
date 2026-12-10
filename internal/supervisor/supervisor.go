@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"time"
 
 	"github.com/vegacla/dev-launcher-tui/internal/config"
 	"github.com/vegacla/dev-launcher-tui/internal/logs"
@@ -13,6 +14,7 @@ import (
 )
 
 type Supervisor struct {
+	Remote      Remote
 	op          sync.Mutex
 	mu          sync.Mutex
 	cfg         *config.Config
@@ -25,6 +27,9 @@ type Supervisor struct {
 }
 
 func (s *Supervisor) Usage(status Status) (process.Metrics, error) {
+	if s.Remote != nil {
+		return s.Remote.Usage(status)
+	}
 	if status.PID == 0 || status.State != Running {
 		return process.Metrics{}, errors.New("service is not running")
 	}
@@ -40,7 +45,7 @@ func (s *Supervisor) Usage(status Status) (process.Metrics, error) {
 
 func New(c *config.Config) *Supervisor {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Supervisor{cfg: c, services: make(map[string]*service), ctx: ctx, cancel: cancel, Logs: logs.New(c.Defaults)}
+	s := &Supervisor{cfg: c, services: make(map[string]*service), ctx: ctx, cancel: cancel, Logs: logs.New(c.Defaults), nextRun: uint64(time.Now().UnixNano())}
 	for key, spec := range c.Services {
 		s.services[key] = newService(spec)
 	}
@@ -48,9 +53,12 @@ func New(c *config.Config) *Supervisor {
 }
 
 func (s *Supervisor) Snapshot() Snapshot {
+	if s.Remote != nil {
+		return s.Remote.Snapshot()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := Snapshot{s.cfg.Projects, make(map[string]Status, len(s.services)), s.configError, s.cfg.Defaults.Logs}
+	state := Snapshot{s.cfg.Projects, make(map[string]Status, len(s.services)), s.configError, s.cfg.Defaults.Logs, s.cfg.Workspace}
 	for key, svc := range s.services {
 		status := svc.status
 		status.Retrying = svc.retry != nil
@@ -60,6 +68,9 @@ func (s *Supervisor) Snapshot() Snapshot {
 }
 
 func (s *Supervisor) Reload(path string) error {
+	if s.Remote != nil {
+		return s.Remote.Reload(path)
+	}
 	s.op.Lock()
 	defer s.op.Unlock()
 	if err := s.ctx.Err(); err != nil {
@@ -104,6 +115,9 @@ const (
 
 // Apply operates on a full service ID, project ID or the empty target (all services).
 func (s *Supervisor) Apply(action Action, target string) error {
+	if s.Remote != nil {
+		return s.Remote.Apply(action, target)
+	}
 	s.op.Lock()
 	defer s.op.Unlock()
 	if err := s.ctx.Err(); err != nil {
@@ -141,6 +155,9 @@ func (s *Supervisor) Apply(action Action, target string) error {
 }
 
 func (s *Supervisor) Close() error {
+	if s.Remote != nil {
+		return s.Remote.Close()
+	}
 	s.cancel()
 	s.op.Lock()
 	defer s.op.Unlock()
