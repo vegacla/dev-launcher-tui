@@ -15,12 +15,12 @@ go build -trimpath -ldflags="-s -w" -o devlauncher ./cmd/devlauncher
 ./devlauncher
 ```
 
-En Windows, compila con `-o devlauncher.exe` y ejecuta `.\devlauncher.exe`. `init` crea un ejemplo local que imprime un saludo y finaliza con código 0. Para tus servicios, adapta [examples/projects.yaml](examples/projects.yaml) a tus directorios y runtimes. Usa `--config PATH` antes del subcomando para seleccionar otro archivo.
+En Windows, compila con `-o devlauncher.exe` y ejecuta `.\devlauncher.exe`. `init` crea un ejemplo local que imprime un saludo y finaliza con código 0. Para tus servicios, adapta [config/projects.yaml](config/projects.yaml) a tus directorios y runtimes. Usa `--config PATH` antes del subcomando para seleccionar otro archivo.
 
 ```sh
 devlauncher list --json
 devlauncher run demo/hello --json
-devlauncher --config examples/projects.yaml run natural-commerce
+devlauncher --config config/projects.yaml run demo/hello
 ```
 
 `run` acepta un proyecto, un servicio identificado por `proyecto/servicio` o todos los servicios si se omite el objetivo. Emite cambios de estado y logs como líneas JSON con `--json`. Ctrl+C detiene los procesos que administra. Usa `e` para exportar el historial retenido del servicio seleccionado a un archivo JSON en el directorio actual.
@@ -34,13 +34,13 @@ Si el supervisor falla mientras el lanzador sigue activo, se inicia otro y se in
 Salir con `q` o `Ctrl+C` solicita el apagado de los servicios. Cerrar la terminal o terminar el lanzador de forma abrupta deja el supervisor independiente en ejecución. Puedes reconectar abriendo la app con el mismo YAML, o detener esa sesión con el comando siguiente.
 
 ```powershell
-.\devlauncher.exe --config examples/projects.yaml shutdown
-.\devlauncher.exe --config examples/projects.yaml log-dir
+.\devlauncher.exe --config config/projects.yaml shutdown
+.\devlauncher.exe --config config/projects.yaml log-dir
 ```
 
 `log-dir` muestra el directorio de registros de esa configuración. En Windows está bajo `%LOCALAPPDATA%\DevLauncher\<sesión>`. Incluye salida y eventos de servicios en `services.jsonl`, reinicios y errores de interfaz en `launcher.jsonl`, errores por componente en `*-errors.jsonl` y trazas de pánico del runtime en `*-crash-*.log`. Los JSONL rotan a los 4 MiB y conservan una copia anterior. Se conservan hasta cinco archivos de fallos por componente. Una cola acotada evita bloquear la captura de servicios si el disco es lento y registra las líneas descartadas.
 
-El reinicio de un servicio depende de `restart`. `always` recupera cualquier salida no solicitada, incluido el código 0. `on-failure` recupera salidas con error y `never` conserva el comportamiento de tareas que finalizan. El YAML de ejemplo usa `always` en los servicios de larga duración. La espera entre intentos aumenta hasta 32 segundos. Una orden explícita de detener cancela los intentos pendientes.
+El reinicio de un servicio depende de `restart`. `always` recupera cualquier salida no solicitada, incluido el código 0. `on-failure` recupera salidas con error y `never` conserva el comportamiento de tareas que finalizan. Usa `always` para servicios de larga duración. El YAML de ejemplo usa `never` para una tarea que finaliza. La espera entre intentos aumenta hasta 32 segundos. Una orden explícita de detener cancela los intentos pendientes.
 
 Los registros de una terminación forzada muestran la pérdida de la interfaz o del supervisor y su recuperación. La identidad del proceso que ordenó la terminación requiere auditoría del sistema operativo.
 
@@ -85,6 +85,13 @@ En Services, el marco en verde indica el foco. Usa **[** y **]** o las flechas j
 
 ## Configuración
 
+El ejemplo versionado está en [config/projects.yaml](config/projects.yaml). Cópialo a `config/projects.local.yaml` para personalizarlo. Este archivo local está ignorado por Git. La configuración por defecto sigue siendo `projects.yaml` en el directorio actual.
+
+```powershell
+Copy-Item config/projects.yaml config/projects.local.yaml
+.\devlauncher.exe --config config/projects.local.yaml
+```
+
 - Los directorios de proyecto se resuelven desde el YAML. Los directorios de servicio se resuelven desde el proyecto. `cmd` usa el PATH de DevLauncher o una ruta del servicio si se indica un separador.
 - `cmd` y `args` representan un ejecutable y sus argumentos. Si necesitas tuberías o redirecciones, selecciona un intérprete explícitamente. En Windows también se admiten ejecutables por lotes `.cmd` y `.bat` con argumentos sin comillas dobles ni saltos de línea.
 - `os.windows`, `os.linux` y `os.darwin` pueden reemplazar `dir`, `cmd`, `args` y variables de `env`.
@@ -97,7 +104,7 @@ En Services, el marco en verde indica el foco. Usa **[** y **]** o las flechas j
 
 ### Ajustes del explorador y el visor
 
-Los campos nuevos son opcionales. El [YAML de ejemplo](examples/projects.yaml) incluye una configuración ilustrativa.
+Los campos nuevos son opcionales. El [YAML de ejemplo](config/projects.yaml) incluye una configuración ilustrativa.
 
 ```yaml
 explorer:

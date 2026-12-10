@@ -4,7 +4,7 @@
 
 El módulo requiere Go 1.26 o posterior. Las versiones de dependencias están fijadas en [go.mod](../go.mod) y [go.sum](../go.sum). Los servicios configurados necesitan sus propios runtimes y dependencias.
 
-El [YAML local de ejemplo](../examples/projects.yaml) usa rutas hacia proyectos del workspace del autor. Para otro equipo, adapta esas rutas. `devlauncher init` genera un ejemplo mínimo independiente de esos proyectos.
+El [YAML de ejemplo](../config/projects.yaml) contiene una tarea de saludo multiplataforma y los ajustes opcionales de la interfaz. Cópialo a `config/projects.local.yaml` y adapta sus proyectos. El archivo local está ignorado por Git. `devlauncher init` también genera un ejemplo mínimo en la ruta seleccionada.
 
 ## Compilar
 
@@ -12,8 +12,8 @@ Desde la raíz del repositorio, en Windows.
 
 ```powershell
 go build -trimpath '-ldflags=-s -w' -o devlauncher.exe ./cmd/devlauncher
-.\devlauncher.exe --config examples/projects.yaml validate
-.\devlauncher.exe --config examples/projects.yaml
+.\devlauncher.exe --config config/projects.yaml validate
+.\devlauncher.exe --config config/projects.yaml
 ```
 
 En Linux y macOS, utiliza `-o devlauncher` y ejecuta `./devlauncher`. La configuración de GoReleaser permite generar compilaciones locales para Windows, Linux y macOS en amd64 y arm64 con `goreleaser build --snapshot`.
@@ -45,7 +45,7 @@ La compilación y las suites anteriores operan sobre DevLauncher y sus auxiliare
 Obtén el directorio de la configuración afectada.
 
 ```powershell
-$sessionLogs = .\devlauncher.exe --config examples/projects.yaml log-dir
+$sessionLogs = .\devlauncher.exe --config config/projects.yaml log-dir
 Get-Content -LiteralPath (Join-Path $sessionLogs 'launcher.jsonl') -Tail 30
 Get-Content -LiteralPath (Join-Path $sessionLogs 'services.jsonl') -Tail 30
 Get-ChildItem -LiteralPath $sessionLogs -Filter '*-crash-*.log'

@@ -1,0 +1,54 @@
+# Copy to projects.local.yaml before adding your projects.
+version: 1
+explorer:
+  show_hidden: false
+  follow_symlinks: false
+  search:
+    max_results: 200
+viewer:
+  theme: devlauncher-dark
+  max_file_bytes: 262144
+  cache:
+    max_files: 3
+    max_bytes: 2097152
+  editor:
+    cmd: code
+    args: ["--goto", "{file}:{line}:{column}"]
+diagnostics:
+  source_references:
+    enabled: true
+ui:
+  initial_mode: services
+  theme: auto
+  explorer:
+    width_percent: 30
+  logs:
+    visible_in_code_mode: false
+    height_percent: 25
+defaults:
+  stop_timeout: 5s
+  startup_timeout: 30s
+  global_log_bytes: 4194304
+  logs:
+    max_lines: 500
+    max_bytes: 65536
+    max_line_bytes: 8192
+  health:
+    interval: 2s
+    timeout: 200ms
+projects:
+  - id: demo
+    name: Local demo
+    # Project paths are relative to this YAML file.
+    dir: ..
+    services:
+      - id: hello
+        name: Hello
+        cmd: sh
+        args: [-c, "echo Hello from DevLauncher"]
+        os:
+          windows:
+            cmd: cmd.exe
+            args: [/d, /c, echo Hello from DevLauncher]
+        # One-shot task. Use always for long-running development servers.
+        restart: never

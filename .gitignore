@@ -3,3 +3,4 @@
 /dist/
 /projects.yaml
 /devlauncher-logs-*.json
+/config/projects.local.yaml
