@@ -1,0 +1,13 @@
+version: 1
+projects:
+  - id: demo
+    name: Local demo
+    services:
+      - id: hello
+        name: Hello
+        cmd: sh
+        args: [-c, "echo Hello from DevLauncher"]
+        os:
+          windows:
+            cmd: cmd.exe
+            args: [/d, /c, echo Hello from DevLauncher]

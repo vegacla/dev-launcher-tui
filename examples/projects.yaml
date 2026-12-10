@@ -1,0 +1,45 @@
+version: 1
+defaults:
+  stop_timeout: 5s
+  startup_timeout: 30s
+  global_log_bytes: 4194304
+  logs:
+    max_lines: 500
+    max_bytes: 65536
+    max_line_bytes: 8192
+  health:
+    interval: 2s
+    timeout: 200ms
+projects:
+  - id: natural-commerce
+    name: Natural Commerce
+    dir: ./natural-commerce
+    services:
+      - id: backend
+        name: MARCO
+        dir: ./backend
+        cmd: bun
+        args: [run, dev]
+        env:
+          PORT: "8000"
+        health:
+          type: http
+          url: http://127.0.0.1:8000/health
+      - id: frontend
+        name: SARA
+        dir: ./frontend
+        cmd: npm
+        args: [run, dev, "--", "--port", "5173"]
+        depends_on: [backend]
+        health:
+          type: tcp
+          port: 5173
+        open_url: http://localhost:5173
+      - id: worker
+        name: Background Worker
+        dir: ./backend
+        cmd: bun
+        args: [run, worker]
+        health:
+          type: process
+        restart: on-failure

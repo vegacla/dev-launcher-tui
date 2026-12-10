@@ -1,0 +1,18 @@
+version: 2
+project_name: devlauncher
+builds:
+  - main: ./cmd/devlauncher
+    binary: devlauncher
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - windows
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
