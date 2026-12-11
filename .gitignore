@@ -1,5 +1,6 @@
 /devlauncher
 /devlauncher.exe
+/devlauncher.exe~
 /dist/
 /projects.yaml
 /devlauncher-logs-*.json
